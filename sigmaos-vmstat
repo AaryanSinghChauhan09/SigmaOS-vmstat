@@ -1,0 +1,73 @@
+#!/usr/bin/env bash
+# sigmaos-vmstat — virtual-memory/IO statistics for SigmaOS.
+# Wraps vmstat with SigmaOS-friendly defaults and optional JSON-ish output.
+# Inspired by `vmstat 1`, `sar -u`, and GNOME System Monitor graphs.
+#
+# Commands:
+#   sigmaos-vmstat            One-shot snapshot (CPU, mem, swap, IO, procs)
+#   sigmaos-vmstat watch [N]  Sample every second, N samples (default 5)
+#   sigmaos-vmstat io         IO counters only
+#   sigmaos-vmstat mem        Memory/swap detail
+#   -h, --help                Show this help
+#
+# Exit code: 0 ok, 1 usage, 2 procps missing.
+
+set -u
+PROG="sigmaos-vmstat"
+VMSTAT="${SIGMAOS_VMSTAT:-vmstat}"
+
+usage() {
+    cat <<EOF
+Usage: $PROG [command] [samples]
+
+  (none)          One-shot snapshot
+  watch [N]       Sample every 1s, N samples (default 5)
+  io              Block-device IO counters
+  mem             /proc/meminfo summary
+  -h, --help      Show this help
+EOF
+}
+
+have_vmstat() {
+    command -v "$VMSTAT" >/dev/null 2>&1 || {
+        echo "$PROG: procps not installed (sudo pacman -S procps)" >&2; return 2; }
+}
+
+cmd_once() {
+    have_vmstat || return 2
+    "$VMSTAT" -S M 2>/dev/null || "$VMSTAT" 2>/dev/null
+}
+
+cmd_watch() {
+    have_vmstat || return 2
+    local n="${1:-5}"
+    "$VMSTAT" -S M "$n" 2>/dev/null || "$VMSTAT" "$n" 2>/dev/null
+}
+
+cmd_io() {
+    if [[ -r /proc/diskstats ]]; then
+        printf '%-10s %12s %12s %12s %12s\n' DEVICE READ_SECTORS WRITE_SECTORS READ_MS WRITE_MS
+        awk '$3 ~ /^(sd|nvme|vd|hd|mmcblk)/ {printf "%-10s %12d %12d %12d %12d\n", $3, $6, $10, $13, $11}' /proc/diskstats | head -15
+    else
+        have_vmstat || return 2
+        "$VMSTAT" -d 2>/dev/null
+    fi
+}
+
+cmd_mem() {
+    if [[ -r /proc/meminfo ]]; then
+        awk '/^(MemTotal|MemFree|MemAvailable|Buffers|Cached|SwapTotal|SwapFree|Committed_AS|CommitLimit|Dirty|Writeback):/ {printf "%-18s %s\n", $1, $2" "$3}' /proc/meminfo
+    else
+        have_vmstat || return 2
+        free -m 2>/dev/null
+    fi
+}
+
+case "${1:-once}" in
+    ""|once)   cmd_once ;;
+    watch)    shift; cmd_watch "$@" ;;
+    io)       cmd_io ;;
+    mem)      cmd_mem ;;
+    -h|--help|help) usage; exit 0 ;;
+    *) echo "$PROG: unknown command: $1" >&2; usage >&2; exit 1 ;;
+esac
