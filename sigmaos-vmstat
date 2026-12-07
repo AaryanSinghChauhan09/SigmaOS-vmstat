@@ -45,6 +45,13 @@ cmd_watch() {
 }
 
 cmd_io() {
+    if [[ "${1:-}" == "--json" ]]; then
+        awk '$3 ~ /^(sd|nvme|vd|hd|mmcblk)/ {printf "%s\t%d\t%d\t%d\t%d\n", $3, $6, $10, $13, $11}' /proc/diskstats | \
+            python3 -c 'import sys,json
+out=[{"device":p[0],"read_sectors":int(p[1]),"write_sectors":int(p[2]),"read_ms":int(p[3]),"write_ms":int(p[4])} for p in (l.split("\t") for l in sys.stdin) if len(p)==5]
+print(json.dumps({"devices":out,"count":len(out)}))'
+        return
+    fi
     if [[ -r /proc/diskstats ]]; then
         printf '%-10s %12s %12s %12s %12s\n' DEVICE READ_SECTORS WRITE_SECTORS READ_MS WRITE_MS
         awk '$3 ~ /^(sd|nvme|vd|hd|mmcblk)/ {printf "%-10s %12d %12d %12d %12d\n", $3, $6, $10, $13, $11}' /proc/diskstats | head -15
@@ -55,6 +62,16 @@ cmd_io() {
 }
 
 cmd_mem() {
+    if [[ "${1:-}" == "--json" ]]; then
+        awk '/^(MemTotal|MemFree|MemAvailable|Buffers|Cached|SwapTotal|SwapFree|Committed_AS|CommitLimit|Dirty|Writeback):/ {k=$1; sub(":","",k); v=$2; u=$3; printf "%s\t%s\t%s\n", k, v, u}' /proc/meminfo | \
+            python3 -c 'import sys,json
+out={}
+for line in sys.stdin:
+    k,v,u=line.rstrip("\n").split("\t")
+    out[k]={"kb":int(v),"unit":u}
+print(json.dumps({"memory":out}))'
+        return
+    fi
     if [[ -r /proc/meminfo ]]; then
         awk '/^(MemTotal|MemFree|MemAvailable|Buffers|Cached|SwapTotal|SwapFree|Committed_AS|CommitLimit|Dirty|Writeback):/ {printf "%-18s %s\n", $1, $2" "$3}' /proc/meminfo
     else
@@ -66,8 +83,8 @@ cmd_mem() {
 case "${1:-once}" in
     ""|once)   cmd_once ;;
     watch)    shift; cmd_watch "$@" ;;
-    io)       cmd_io ;;
-    mem)      cmd_mem ;;
+    io)       shift; cmd_io "$@" ;;
+    mem)      shift; cmd_mem "$@" ;;
     -h|--help|help) usage; exit 0 ;;
     *) echo "$PROG: unknown command: $1" >&2; usage >&2; exit 1 ;;
 esac
