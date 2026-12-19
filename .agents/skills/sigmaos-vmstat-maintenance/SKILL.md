@@ -1,6 +1,6 @@
 ---
 name: sigmaos-vmstat-maintenance
-description: Maintain SigmaOS-vmstat (sigmaos): vmstat wrapper — one-shot/watch/io/mem views.
+description: "Maintain SigmaOS-vmstat (sigmaos): vmstat wrapper — one-shot/watch/io/mem views."
 ---
 
 # SigmaOS-vmstat Maintenance & Parity Skill
