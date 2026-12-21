@@ -1,12 +1,12 @@
 # Changelog
 
-All notable changes to `SigmaOS-vmstat` are documented in this file.
-
-The format is based on Keep a Changelog, and this project adheres to
-Semantic Versioning for its component contract.
-
-## [Unreleased]
+## Unreleased
 
 ### Added
 
-- Initial SigmaOS component implementation: vmstat wrapper — one-shot/watch/io/mem views.
+- initial vmstat component (2026-12-06, `b37d0c5`)
+
+### Changed
+
+- tools-sigmaos.sh: replace stub with working interconnect tool (2026-12-08, `9c1487e`)
+- sigmaos-vmstat: --json on io and mem (2026-12-07, `b52d3d6`)
