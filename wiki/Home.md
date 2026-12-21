@@ -4,7 +4,7 @@ vmstat wrapper — one-shot/watch/io/mem views.
 
 ## Overview
 
-`SigmaOS-vmstat` is a SigmaOS component repository. It follows the fleet-wide
+`SigmaOS-vmstat` — vmstat wrapper — one-shot/watch/io/mem views. It follows the fleet-wide
 engineering principles: single responsibility, fail-fast errors, secure
 defaults, tested code, and SigmaOS identity only.
 
