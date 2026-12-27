@@ -5,11 +5,11 @@
 ## 1. Current Working Status
 
 - **Description:** vmstat wrapper — one-shot/watch/io/mem views.
-- **Working State:** **Implemented (Tests Missing/Unverified)**
+- **Working State:** **Implemented (Tests Passing)**
 - **Component Metadata:** Name `sigmaos-vmstat` · Version `0.1.0` · Kind `system_tool` · Category `sigmaos`
 - **Declared Maturity:** `Stable` | **Active Registry (`COMPONENTS-ACTIVE.toml`):** No
-- **Test Evidence:** bash -n clean; live vmstat verified
-- **Next Milestone:** Tracked under `## What's next` below
+- **Test Evidence:** bash -n clean; smoke.sh PASS; live once/watch/io/mem/json verified on /proc
+- **Next Milestone:** per-process stats (pid/top view), PSI pressure stall info, NUMA memory breakdown
 - **Primary Language & Build:** `Shell / Config` (no build manifest)
 - **Codebase Footprint:** 1 source file(s), 57 non-empty LOC, 0 dedicated test file(s), Unit/Inline Tests: No
 - **CI Workflows:** `ci.yml`

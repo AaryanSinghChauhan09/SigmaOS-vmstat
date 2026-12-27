@@ -1,69 +1,249 @@
 #!/usr/bin/env bash
 # sigmaos-vmstat — virtual-memory/IO statistics for SigmaOS.
-# Wraps vmstat with SigmaOS-friendly defaults and optional JSON-ish output.
+# Pure /proc parser (no procps dependency): CPU, memory, swap, paging,
+# block IO, and process scheduler counters with delta rates.
 # Inspired by `vmstat 1`, `sar -u`, and GNOME System Monitor graphs.
 #
 # Commands:
-#   sigmaos-vmstat            One-shot snapshot (CPU, mem, swap, IO, procs)
-#   sigmaos-vmstat watch [N]  Sample every second, N samples (default 5)
-#   sigmaos-vmstat io         IO counters only
+#   sigmaos-vmstat            One-shot snapshot (counters, no rates)
+#   sigmaos-vmstat watch [N] [interval]  Sample every `interval`s (default 1), N samples (default 5)
+#   sigmaos-vmstat io         Block-device IO counters
 #   sigmaos-vmstat mem        Memory/swap detail
+#   sigmaos-vmstat json       One-shot snapshot as JSON
 #   -h, --help                Show this help
 #
-# Exit code: 0 ok, 1 usage, 2 procps missing.
+# Sources: /proc/stat, /proc/meminfo, /proc/vmstat, /proc/diskstats,
+#          /proc/loadavg. Exit code: 0 ok, 1 usage, 2 /proc unavailable.
 
 set -u
 PROG="sigmaos-vmstat"
-VMSTAT="${SIGMAOS_VMSTAT:-vmstat}"
+PROC="${SIGMAOS_PROC:-/proc}"
+CLK_TCK=100   # USER_HZ on Linux
+PAGE_KB=4     # assumed 4 KiB pages for pg*/pswp counters
 
 usage() {
     cat <<EOF
-Usage: $PROG [command] [samples]
+Usage: $PROG [command] [args]
 
-  (none)          One-shot snapshot
-  watch [N]       Sample every 1s, N samples (default 5)
-  io              Block-device IO counters
+  (none)          One-shot snapshot (cumulative counters)
+  watch [N] [I]   Sample every I seconds (default 1), N samples (default 5)
+                  Prints vmstat-style delta rates per interval.
+  io              Block-device IO counters (sectors/ms per device)
   mem             /proc/meminfo summary
+  json            One-shot snapshot as JSON
   -h, --help      Show this help
 EOF
 }
 
-have_vmstat() {
-    command -v "$VMSTAT" >/dev/null 2>&1 || {
-        echo "$PROG: procps not installed (sudo pacman -S procps)" >&2; return 2; }
+need_proc() {
+    [[ -r "$PROC/stat" && -r "$PROC/meminfo" ]] || {
+        echo "$PROG: $PROC/stat or $PROC/meminfo not readable" >&2; return 2; }
 }
 
+# ---- /proc readers (awk; each prints KEY=VALUE or fields) ----
+
+# cpu jiffies: user nice system idle iowait irq softirq steal guest guest_nice
+read_cpu() {
+    awk '/^cpu /{print $2,$3,$4,$5,$6,$7,$8,$9,$10,$11}' "$PROC/stat"
+}
+
+read_procs() {
+    # prints: procs_running procs_blocked ctxt_switches
+    awk '/^procs_running/{r=$2} /^procs_blocked/{b=$2} /^ctxt/{c=$2} END{print r+0, b+0, c+0}' "$PROC/stat"
+}
+
+read_meminfo() {
+    # prints: MemTotal MemFree MemAvailable Buffers Cached SwapTotal SwapFree
+    #         Committed_AS CommitLimit Dirty Writeback (all kB)
+    awk '
+      /^(MemTotal|MemFree|MemAvailable|Buffers|Cached|SwapTotal|SwapFree|Committed_AS|CommitLimit|Dirty|Writeback):/ {
+        k=$1; sub(":","",k); v[k]=$2
+      }
+      END {
+        printf "%d %d %d %d %d %d %d %d %d %d %d\n",
+          v["MemTotal"], v["MemFree"], v["MemAvailable"], v["Buffers"],
+          v["Cached"], v["SwapTotal"], v["SwapFree"], v["Committed_AS"],
+          v["CommitLimit"], v["Dirty"], v["Writeback"]
+      }' "$PROC/meminfo"
+}
+
+read_vmstat() {
+    # prints: pgpgin pgpgout pswpin pswpout pgmajfault pgfree
+    awk '
+      /^pgpgin /{a=$2} /^pgpgout /{b=$2} /^pswpin /{c=$2} /^pswpout /{d=$2}
+      /^pgmajfault /{e=$2} /^pgfree /{f=$2}
+      END{print a+0, b+0, c+0, d+0, e+0, f+0}' "$PROC/vmstat"
+}
+
+read_loadavg() {
+    awk '{print $1, $2, $3}' "$PROC/loadavg"
+}
+
+# diskstats: sum sectors read(6)/written(10) and ms read(13)/write(11)
+# across whole devices (skip partitions: name without digit-suffix rule is
+# approximated by taking field 3 device names not ending in a partition
+# number pattern — simpler: aggregate all entries whose name has no
+# trailing digits after letters, i.e. whole disks only).
+read_disk() {
+    # whole disks only: sdX/vdX/hdX, nvmeXnY, mmcblkX (no partition suffix)
+    awk '
+      $3 ~ /^(sd[a-z]+|vd[a-z]+|hd[a-z]+|nvme[0-9]+n[0-9]+|mmcblk[0-9]+)$/ {
+        rd_sec+=$6; wr_sec+=$10; rd_ms+=$13; wr_ms+=$11
+      }
+      END{printf "%d %d %d %d\n", rd_sec, wr_sec, rd_ms, wr_ms}' "$PROC/diskstats"
+}
+
+fmt_kb() { # bytes->human or kB passthrough: input kB, output human
+    local kb=$1
+    if   (( kb >= 1048576 )); then printf "%dG" $((kb/1048576))
+    elif (( kb >= 1024    )); then printf "%dM" $((kb/1024))
+    else printf "%dk" "$kb"; fi
+}
+
+# ---- commands ----
+
 cmd_once() {
-    have_vmstat || return 2
-    "$VMSTAT" -S M 2>/dev/null || "$VMSTAT" 2>/dev/null
+    need_proc || return 2
+    local cpu procs mem vm load disk
+    cpu=$(read_cpu); procs=$(read_procs); mem=$(read_meminfo)
+    vm=$(read_vmstat); load=$(read_loadavg); disk=$(read_disk)
+
+    # cpu jiffies -> busy% (first sample: cumulative since boot)
+    local u n s i w ir si st g gn tot
+    read -r u n s i w ir si st g gn <<<"$cpu"
+    tot=$((u+n+s+i+w+ir+si+st))
+    local us sy iid wa stt
+    us=0; sy=0; iid=0; wa=0; stt=0
+    if (( tot > 0 )); then
+        us=$((u*100/tot)); sy=$((s*100/tot)); wa=$((w*100/tot)); stt=$((st*100/tot))
+        iid=$((100-us-sy-wa-stt)); (( iid < 0 )) && iid=0
+    fi
+
+    local mt mf ma bf ca st_ sf ca_ cl d wb
+    read -r mt mf ma bf ca st_ sf ca_ cl d wb <<<"$mem"
+    local pg_in pg_out sw_in sw_out majflt pgfree
+    read -r pg_in pg_out sw_in sw_out majflt pgfree <<<"$vm"
+    : $((pg_in + pg_out + majflt + pgfree))  # cumulative page counters (kept for json parity)
+    local l1 l5 l15; read -r l1 l5 l15 <<<"$load"
+    local rd_sec wr_sec rd_ms wr_ms; read -r rd_sec wr_sec rd_ms wr_ms <<<"$disk"
+    local r_b b_b cs_t; read -r r_b b_b cs_t <<<"$procs"
+
+    cat <<EOF
+procs -----------memory---------- ---swap-- -----io---- -system-- -------cpu-------
+ r  b   swpd   free   buff  cache   si   so    bi    bo   in   cs us sy id wa st
+$r_b $b_b $(fmt_kb "$st_") $(fmt_kb "$mf") $(fmt_kb "$bf") $(fmt_kb "$ca") \
+$((sw_in*PAGE_KB)) $((sw_out*PAGE_KB)) \
+$(( (rd_sec*512)/1024 )) $(( (wr_sec*512)/1024 )) \
+0 $cs_t $us $sy $iid $wa $stt
+load average: $l1, $l5, $l15
+EOF
+}
+
+cmd_json() {
+    need_proc || return 2
+    local cpu procs mem vm load disk
+    cpu=$(read_cpu); procs=$(read_procs); mem=$(read_meminfo)
+    vm=$(read_vmstat); load=$(read_loadavg); disk=$(read_disk)
+    awk -v cpu="$cpu" -v procs="$procs" -v mem="$mem" -v vm="$vm" -v load="$load" -v disk="$disk" '
+      BEGIN{
+        split(cpu,c," "); split(procs,p," "); split(mem,m," "); split(vm,v," "); split(load,l," "); split(disk,d," ")
+        tot=c[1]+c[2]+c[3]+c[4]+c[5]+c[6]+c[7]+c[8]; busy=tot-c[4]-c[5]
+        printf "{\"cpu\":{\"user\":%d,\"nice\":%d,\"system\":%d,\"idle\":%d,\"iowait\":%d,\"irq\":%d,\"softirq\":%d,\"steal\":%d,\"busy_pct_cumulative\":%d},", c[1],c[2],c[3],c[4],c[5],c[6],c[7],c[8], (tot?busy*100/tot:0)
+        printf "\"memory\":{\"total_kb\":%d,\"free_kb\":%d,\"available_kb\":%d,\"buffers_kb\":%d,\"cached_kb\":%d,\"swap_total_kb\":%d,\"swap_free_kb\":%d,\"dirty_kb\":%d,\"writeback_kb\":%d},", m[1],m[2],m[3],m[4],m[5],m[6],m[7],m[10],m[11]
+        printf "\"vmstat\":{\"pgpgin\":%d,\"pgpgout\":%d,\"pswpin\":%d,\"pswpout\":%d,\"pgmajfault\":%d,\"pgfree\":%d},", v[1],v[2],v[3],v[4],v[5],v[6]
+        printf "\"procs\":{\"running\":%d,\"blocked\":%d},", p[1],p[2]
+        printf "\"loadavg\":{\"1m\":%s,\"5m\":%s,\"15m\":%s},", l[1],l[2],l[3]
+        printf "\"disk\":{\"read_sectors\":%d,\"write_sectors\":%d,\"read_ms\":%d,\"write_ms\":%d}}\n", d[1],d[2],d[3],d[4]
+      }'
 }
 
 cmd_watch() {
-    have_vmstat || return 2
-    local n="${1:-5}"
-    "$VMSTAT" -S M "$n" 2>/dev/null || "$VMSTAT" "$n" 2>/dev/null
+    need_proc || return 2
+    local n="${1:-5}" interval="${2:-1}"
+    [[ "$n" =~ ^[0-9]+$ && "$interval" =~ ^[0-9]+$ ]] || {
+        echo "$PROG: N and interval must be non-negative integers" >&2; return 1; }
+    (( n < 1 )) && n=1
+
+    # header (vmstat-style)
+    printf '%s\n' 'procs -----------memory---------- ---swap-- -----io---- -system-- -------cpu-------'
+    printf '%-4s %-4s %6s %6s %6s %6s %6s %6s %6s %6s %6s %6s %4s %4s %4s %4s %4s\n' \
+        r b swpd free buff cache si so bi bo in cs us sy id wa st
+
+    # previous sample state
+    local pcpu pproc pmem pvm pdisk pt
+    pcpu=$(read_cpu); pproc=$(read_procs); pmem=$(read_meminfo)
+    pvm=$(read_vmstat); pdisk=$(read_disk); pt=$(date +%s%N)
+
+    local i
+    for ((i=0; i<n; i++)); do
+        sleep "$interval"
+        local cpu procs mem vm disk now
+        cpu=$(read_cpu); procs=$(read_procs); mem=$(read_meminfo)
+        vm=$(read_vmstat); disk=$(read_disk); now=$(date +%s%N)
+        local dt=$(( (now-pt)/1000000 ))   # ms elapsed
+        (( dt < 1 )) && dt=1
+        local scale=$((1000/dt))            # per-second factor (approx, dt>=1s typical)
+        (( scale < 1 )) && scale=1
+
+        awk -v pc="$pcpu" -v pp="$pproc" -v pm="$pmem" -v pv="$pvm" -v pd="$pdisk" \
+            -v c="$cpu" -v pr="$procs" -v m="$mem" -v vv="$vm" -v dk="$disk" \
+            -v scale="$scale" -v pgtokb="$PAGE_KB" '
+          BEGIN{
+            split(pc,op," "); split(c,nw," ")
+            split(pp,opr," "); split(pr,npr," ")
+            split(pm,om," "); split(m,nm," ")
+            split(pv,ov," "); split(vv,nv," ")
+            split(pd,od," "); split(dk,nd," ")
+            # cpu delta percentages
+            ot=0; nt=0
+            for(i=1;i<=8;i++){ot+=op[i]; nt+=nw[i]}
+            dt=nt-ot; db=0
+            if(dt>0){ db=(nt-nw[4]-nw[5])-(ot-op[4]-op[5]) }
+            printf "%d %d ", npr[1], npr[2]
+            # memory: swpd=SwapTotal-SwapFree, free, buff, cache (avail-ish)
+            printf "%d %d %d %d ", (nm[6]-nm[7]), nm[2], nm[4], nm[5]
+            # swap in/out per second (pages -> KB)
+            printf "%d %d ", ((nv[3]-ov[3])*pgtokb*scale)/1000, ((nv[4]-ov[4])*pgtokb*scale)/1000
+            # io: block read/write KB/s from whole-disk sector deltas
+            printf "%d %d ", ((nd[1]-od[1])*512*scale)/1000, ((nd[2]-od[2])*512*scale)/1000
+            # cs = context-switch delta/sec; in (intr) not aggregated in /proc/stat -> 0
+            printf "0 %d ", (npr[3]-opr[3])*scale
+            # cpu %: us sy id wa st over interval
+            if(dt>0){
+              us=(nw[1]-op[1])*100/dt; sy=(nw[3]-op[3])*100/dt
+              wa=(nw[5]-op[5])*100/dt; st=(nw[8]-op[8])*100/dt
+              id=100-us-sy-wa-st; if(id<0)id=0
+              printf "%d %d %d %d %d\n", us, sy, id, wa, st
+            } else printf "0 0 0 0 0\n"
+          }' | awk '{for(i=1;i<=NF;i++) printf "%-4s ", $i; print ""}'
+
+        pcpu=$cpu; pproc=$procs; pmem=$mem; pvm=$vm; pdisk=$disk; pt=$now
+    done
 }
 
 cmd_io() {
+    need_proc || return 2
     if [[ "${1:-}" == "--json" ]]; then
-        awk '$3 ~ /^(sd|nvme|vd|hd|mmcblk)/ {printf "%s\t%d\t%d\t%d\t%d\n", $3, $6, $10, $13, $11}' /proc/diskstats | \
-            python3 -c 'import sys,json
-out=[{"device":p[0],"read_sectors":int(p[1]),"write_sectors":int(p[2]),"read_ms":int(p[3]),"write_ms":int(p[4])} for p in (l.split("\t") for l in sys.stdin) if len(p)==5]
+        awk '
+          $3 ~ /^(sd[a-z]+|vd[a-z]+|hd[a-z]+|nvme[0-9]+n[0-9]+|mmcblk[0-9]+)$/ {
+            printf "%s\t%d\t%d\t%d\t%d\n", $3, $6, $10, $13, $11
+          }' "$PROC/diskstats" | \
+        python3 -c 'import sys,json
+out=[{"device":p[0],"read_sectors":int(p[1]),"write_sectors":int(p[2]),"read_ms":int(p[3]),"write_ms":int(p[4])} for p in (l.rstrip("\n").split("\t") for l in sys.stdin) if len(p)==5]
 print(json.dumps({"devices":out,"count":len(out)}))'
         return
     fi
-    if [[ -r /proc/diskstats ]]; then
-        printf '%-10s %12s %12s %12s %12s\n' DEVICE READ_SECTORS WRITE_SECTORS READ_MS WRITE_MS
-        awk '$3 ~ /^(sd|nvme|vd|hd|mmcblk)/ {printf "%-10s %12d %12d %12d %12d\n", $3, $6, $10, $13, $11}' /proc/diskstats | head -15
-    else
-        have_vmstat || return 2
-        "$VMSTAT" -d 2>/dev/null
-    fi
+    printf '%-10s %12s %12s %12s %12s\n' DEVICE READ_SECTORS WRITE_SECTORS READ_MS WRITE_MS
+    awk '
+      $3 ~ /^(sd[a-z]+|vd[a-z]+|hd[a-z]+|nvme[0-9]+n[0-9]+|mmcblk[0-9]+)$/ {
+        printf "%-10s %12d %12d %12d %12d\n", $3, $6, $10, $13, $11
+      }' "$PROC/diskstats" | head -15
 }
 
 cmd_mem() {
+    need_proc || return 2
     if [[ "${1:-}" == "--json" ]]; then
-        awk '/^(MemTotal|MemFree|MemAvailable|Buffers|Cached|SwapTotal|SwapFree|Committed_AS|CommitLimit|Dirty|Writeback):/ {k=$1; sub(":","",k); v=$2; u=$3; printf "%s\t%s\t%s\n", k, v, u}' /proc/meminfo | \
+        awk '/^(MemTotal|MemFree|MemAvailable|Buffers|Cached|SwapTotal|SwapFree|Committed_AS|CommitLimit|Dirty|Writeback):/ {k=$1; sub(":","",k); v=$2; u=$3; printf "%s\t%s\t%s\n", k, v, u}' "$PROC/meminfo" | \
             python3 -c 'import sys,json
 out={}
 for line in sys.stdin:
@@ -72,19 +252,15 @@ for line in sys.stdin:
 print(json.dumps({"memory":out}))'
         return
     fi
-    if [[ -r /proc/meminfo ]]; then
-        awk '/^(MemTotal|MemFree|MemAvailable|Buffers|Cached|SwapTotal|SwapFree|Committed_AS|CommitLimit|Dirty|Writeback):/ {printf "%-18s %s\n", $1, $2" "$3}' /proc/meminfo
-    else
-        have_vmstat || return 2
-        free -m 2>/dev/null
-    fi
+    awk '/^(MemTotal|MemFree|MemAvailable|Buffers|Cached|SwapTotal|SwapFree|Committed_AS|CommitLimit|Dirty|Writeback):/ {printf "%-18s %s\n", $1, $2" "$3}' "$PROC/meminfo"
 }
 
 case "${1:-once}" in
-    ""|once)   cmd_once ;;
+    ""|once|snapshot) cmd_once ;;
     watch)    shift; cmd_watch "$@" ;;
     io)       shift; cmd_io "$@" ;;
     mem)      shift; cmd_mem "$@" ;;
+    json)     cmd_json ;;
     -h|--help|help) usage; exit 0 ;;
     *) echo "$PROG: unknown command: $1" >&2; usage >&2; exit 1 ;;
 esac

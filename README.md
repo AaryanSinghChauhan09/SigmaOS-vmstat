@@ -1,27 +1,45 @@
 # SigmaOS-vmstat
 
-- **Description:** vmstat wrapper — one-shot/watch/io/mem views.
+- **Description:** Pure-/proc virtual-memory/IO statistics — no procps dependency.
 - **Kind:** system_tool
 - **Language:** Shell · **Maturity:** Stable
 - **Implementation:** shell tool(s): `sigmaos-vmstat`
 - **Tests:** `tests/` present
 - **Provides:** `system_monitoring`
 
+## What it does
+
+Parses `/proc/stat`, `/proc/meminfo`, `/proc/vmstat`,
+`/proc/diskstats`, and `/proc/loadavg` directly (awk) — CPU
+jiffies, memory/swap, page-in/out, swap in/out, major faults,
+whole-disk block IO, runnable/blocked procs, context switches, and
+load average.
+
+- `once`/`snapshot` — cumulative counters + since-boot CPU%
+- `watch [N] [interval]` — vmstat-style delta rates per interval
+  (r/b, swpd/free/buff/cache, si/so, bi/bo, in/cs, us/sy/id/wa/st)
+- `io [--json]` — per-whole-disk sector/ms counters
+- `mem [--json]` — meminfo summary
+- `json` — full one-shot snapshot as JSON
+
 ## CLI
 
 ```
-sigmaos-vmstat            One-shot snapshot (CPU, mem, swap, IO, procs)
-  sigmaos-vmstat watch [N]  Sample every second, N samples (default 5)
-  sigmaos-vmstat io         IO counters only
-  sigmaos-vmstat mem        Memory/swap detail
-  -h, --help                Show this help
+sigmaos-vmstat [once|snapshot]         One-shot snapshot
+sigmaos-vmstat watch [N] [I]           N samples every I seconds (def 5x1s)
+sigmaos-vmstat io [--json]             Block-device IO counters
+sigmaos-vmstat mem [--json]            Memory/swap detail
+sigmaos-vmstat json                    Snapshot as JSON
+-h, --help                             Show this help
 
-Exit code: 0 ok, 1 usage, 2 procps missing.
+Exit code: 0 ok, 1 usage, 2 /proc unreadable.
 ```
+
+`SIGMAOS_PROC` overrides the proc root (default `/proc`).
 
 ## Test evidence
 
-bash -n clean; live vmstat verified
+bash -n clean; smoke.sh PASS; live once/watch/io/mem/json verified
 
 ## Quick start
 
