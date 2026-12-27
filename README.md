@@ -1,45 +1,29 @@
 # SigmaOS-vmstat
 
-- **Description:** Pure-/proc virtual-memory/IO statistics — no procps dependency.
+- **Description:** vmstat wrapper — one-shot/watch/io/mem views.
 - **Kind:** system_tool
-- **Language:** Shell · **Maturity:** Stable
+- **Language:** shell · **Maturity:** Stable
 - **Implementation:** shell tool(s): `sigmaos-vmstat`
 - **Tests:** `tests/` present
 - **Provides:** `system_monitoring`
 
-## What it does
-
-Parses `/proc/stat`, `/proc/meminfo`, `/proc/vmstat`,
-`/proc/diskstats`, and `/proc/loadavg` directly (awk) — CPU
-jiffies, memory/swap, page-in/out, swap in/out, major faults,
-whole-disk block IO, runnable/blocked procs, context switches, and
-load average.
-
-- `once`/`snapshot` — cumulative counters + since-boot CPU%
-- `watch [N] [interval]` — vmstat-style delta rates per interval
-  (r/b, swpd/free/buff/cache, si/so, bi/bo, in/cs, us/sy/id/wa/st)
-- `io [--json]` — per-whole-disk sector/ms counters
-- `mem [--json]` — meminfo summary
-- `json` — full one-shot snapshot as JSON
-
 ## CLI
 
 ```
-sigmaos-vmstat [once|snapshot]         One-shot snapshot
-sigmaos-vmstat watch [N] [I]           N samples every I seconds (def 5x1s)
-sigmaos-vmstat io [--json]             Block-device IO counters
-sigmaos-vmstat mem [--json]            Memory/swap detail
-sigmaos-vmstat json                    Snapshot as JSON
--h, --help                             Show this help
+sigmaos-vmstat            One-shot snapshot (counters, no rates)
+  sigmaos-vmstat watch [N] [interval]  Sample every `interval`s (default 1), N samples (default 5)
+  sigmaos-vmstat io         Block-device IO counters
+  sigmaos-vmstat mem        Memory/swap detail
+  sigmaos-vmstat json       One-shot snapshot as JSON
+  -h, --help                Show this help
 
-Exit code: 0 ok, 1 usage, 2 /proc unreadable.
+Sources: /proc/stat, /proc/meminfo, /proc/vmstat, /proc/diskstats,
+         /proc/loadavg. Exit code: 0 ok, 1 usage, 2 /proc unavailable.
 ```
-
-`SIGMAOS_PROC` overrides the proc root (default `/proc`).
 
 ## Test evidence
 
-bash -n clean; smoke.sh PASS; live once/watch/io/mem/json verified
+bash -n clean; live vmstat verified
 
 ## Quick start
 
