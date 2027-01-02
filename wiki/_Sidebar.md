@@ -1,6 +1,7 @@
 ## SigmaOS-vmstat
 
 - [Home](Home.md)
+- [Development-Plan](Development-Plan.md) — SigmaOS-vmstat — Development Plan
 - [vmstat_Wiki](vmstat_Wiki.md) — SigmaOS-vmstat Component Wiki
 
 ## Fleet
